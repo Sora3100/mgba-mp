@@ -1,0 +1,203 @@
+name: Build everything
+
+# Never runs by itself: started from the Actions tab.
+# mGBA has no GitHub Actions of its own. This follows its build server
+# (github.com/mgba-emu/mgba-infrastructure): same Docker images, same CMake options.
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: What to build
+        type: choice
+        default: everything
+        options: [everything, windows, macos, ubuntu, appimage, 3ds, vita, switch, wii]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: inputs.platform == 'everything' || inputs.platform == 'windows'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: win32, tag: w32 }
+          - { name: win64, tag: w64 }
+    name: Windows / ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - name: Build
+        run: |
+          mkdir build && chmod -R a+rwX .
+          docker run --rm -v "$PWD:/home/mgba/src" -e BUILD_DIR=build -e MAKEFLAGS=-j4 \
+            -e CMAKE_FLAGS="-DDISTBUILD=ON -DCMAKE_BUILD_TYPE=Release -DCPACK_PACKAGE_FILE_NAME=build -DBUILD_SDL=ON -DBUILD_QT=ON -DUSE_FFMPEG=ON -DBUILD_LTO=OFF -DBUILD_STATIC=ON -DBUILD_SHARED=OFF -DINSTALLER_NAME=build-installer" \
+            mgba/windows:${{ matrix.tag }}
+      - name: Package
+        run: |
+          docker run --rm -v "$PWD:/home/mgba/src" -w /home/mgba/src/build mgba/windows:${{ matrix.tag }} cpack -V -G TXZ
+          out="$RUNNER_TEMP/out"; mkdir "$out"
+          for part in base sdl qt; do tar xf build/build-$part.tar.xz -C "$out"; done
+          inst="$RUNNER_TEMP/inst"; mkdir "$inst"
+          if [ -f build/build-installer.tar.xz ]; then tar xf build/build-installer.tar.xz -C "$inst"; fi
+          find "$inst" -name '*.exe' -exec mv {} "$RUNNER_TEMP/mGBA-mp-${{ matrix.name }}-installer.exe" \;
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mGBA-mp-${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mGBA-mp-${{ matrix.name }}-installer
+          path: ${{ runner.temp }}/mGBA-mp-${{ matrix.name }}-installer.exe
+          if-no-files-found: warn
+
+  ubuntu:
+    if: inputs.platform == 'everything' || inputs.platform == 'ubuntu'
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [focal, jammy, noble, resolute, stonking]
+    name: Ubuntu / ${{ matrix.release }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - name: Build
+        run: |
+          mkdir build && chmod -R a+rwX .
+          docker run --rm -v "$PWD:/home/mgba/src" -e BUILD_DIR=build -e MAKEFLAGS=-j4 \
+            -e CMAKE_FLAGS="-DDISTBUILD=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCPACK_PACKAGE_FILE_NAME=build -DBUILD_SDL=ON -DBUILD_QT=ON -DUSE_FFMPEG=ON -DBUILD_LTO=ON -DBUILD_STATIC=OFF -DBUILD_SHARED=ON" \
+            mgba/ubuntu:${{ matrix.release }}
+      - name: Package
+        run: |
+          docker run --rm -v "$PWD:/home/mgba/src" -w /home/mgba/src/build mgba/ubuntu:${{ matrix.release }} cpack -V -G DEB
+          mkdir out
+          cp build/build-base.deb build/build-sdl.deb build/build-qt.deb out/
+          cd out
+          for deb in build-*.deb; do sudo bash ../tools/sanitize-deb.sh $deb; done
+          rm -f build-*.deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mGBA-mp-ubuntu64-${{ matrix.release }}
+          path: out/*.deb
+          if-no-files-found: error
+
+  appimage:
+    if: inputs.platform == 'everything' || inputs.platform == 'appimage'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    name: AppImage / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - name: Build
+        run: |
+          mkdir build && chmod -R a+rwX .
+          docker run --rm -v "$PWD:/home/mgba/src" -e BUILD_DIR=build -e MAKEFLAGS=-j4 \
+            -e CMAKE_FLAGS="-DDISTBUILD=ON -DCMAKE_BUILD_TYPE=Release -DCPACK_PACKAGE_FILE_NAME=mGBA-mp-${{ matrix.arch }}" \
+            mgba/appimage:${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mGBA-mp-appimage-${{ matrix.arch }}
+          path: build/*.appimage
+          if-no-files-found: error
+
+  console:
+    if: contains(fromJSON('["everything", "3ds", "vita", "switch", "wii"]'), inputs.platform)
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platform == 'everything' && '["3ds", "vita", "switch", "wii"]' || format('["{0}"]', inputs.platform)) }}
+    name: Console / ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - name: Build
+        run: |
+          mkdir build && chmod -R a+rwX .
+          lto=OFF; if [ "${{ matrix.platform }}" = vita ]; then lto=ON; fi
+          docker run --rm -v "$PWD:/home/mgba/src" -e BUILD_DIR=build -e MAKEFLAGS=-j4 \
+            -e CMAKE_FLAGS="-DDISTBUILD=ON -DCMAKE_BUILD_TYPE=Release -DCPACK_PACKAGE_FILE_NAME=build -DBUILD_SDL=OFF -DBUILD_QT=OFF -DUSE_FFMPEG=OFF -DBUILD_LTO=$lto -DBUILD_STATIC=ON -DBUILD_SHARED=OFF" \
+            mgba/${{ matrix.platform }}
+      - name: Package
+        run: |
+          docker run --rm -v "$PWD:/home/mgba/src" -w /home/mgba/src/build mgba/${{ matrix.platform }} cpack -V -G TXZ
+          mkdir out && tar xf build/build-base.tar.xz -C out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mGBA-mp-${{ matrix.platform }}
+          path: out
+          if-no-files-found: error
+
+  macos:
+    if: inputs.platform == 'everything' || inputs.platform == 'macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15, triplet: arm64-osx-dynamic }
+          - { arch: x86_64, runner: macos-15-intel, triplet: x64-osx-dynamic }
+    name: macOS / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - name: Install build tools
+        run: brew install nasm pkgconf autoconf autoconf-archive automake libtool
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          modules: qtmultimedia
+      - name: Restore library cache
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg_cache
+          key: vcpkg-${{ matrix.triplet }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ matrix.triplet }}-
+      - name: Build libraries
+        run: |
+          mkdir -p vcpkg_cache
+          git clone --depth 1 https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          "$RUNNER_TEMP/vcpkg/vcpkg" install --triplet ${{ matrix.triplet }} \
+            "ffmpeg[vpx,x264]" libepoxy libpng libzip lua json-c sdl3 sqlite3
+      - name: Save library cache
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg_cache
+          key: vcpkg-${{ matrix.triplet }}-${{ github.run_id }}
+      - name: Build
+        run: |
+          deps="$RUNNER_TEMP/vcpkg/installed/${{ matrix.triplet }}"
+          export PKG_CONFIG_PATH="$deps/lib/pkgconfig"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$deps" -DCMAKE_BUILD_RPATH="$deps/lib" \
+            -DSDL_VERSION=3 -DFORCE_QT_VERSION=6 -DBUILD_SDL=ON -DBUILD_QT=ON -DUSE_FFMPEG=ON \
+            -DBUILD_LTO=OFF -DBUILD_STATIC=ON -DBUILD_SHARED=OFF
+          cmake --build build -j4
+      - name: Package
+        run: |
+          app=build/qt/mGBA.app
+          res=$app/Contents/Resources
+          mkdir -p $res/shaders
+          cp -R res/nointro.dat res/scripts $res/
+          if ls build/qt/shaders/*.shader; then cp build/qt/shaders/*.shader $res/shaders/; else cp -R res/shaders/. $res/shaders/; fi
+          macdeployqt $app -libpath="$RUNNER_TEMP/vcpkg/installed/${{ matrix.triplet }}/lib"
+          codesign -s - --force --deep $app
+          ditto -c -k --keepParent $app mGBA-mp-macos-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mGBA-mp-macos-${{ matrix.arch }}
+          path: mGBA-mp-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error

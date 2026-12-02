@@ -279,6 +279,12 @@ Compiling
 
 Compiling requires using CMake 3.1 or newer. GCC, Clang, and Visual Studio 2019 are known to work for compiling mGBA.
 
+#### GitHub Actions builds
+
+Nothing builds on its own. On GitHub: **Actions** tab, **Build everything**, **Run workflow**, then pick a
+platform (or leave it on `everything`). It builds Windows, macOS, Ubuntu, AppImage, 3DS, Vita, Switch and
+Wii with mGBA's own Docker images and settings. Finished files are under **Artifacts** on the run's page.
+
 #### Docker building
 
 The recommended way to build for most platforms is to use Docker. Several Docker images are provided that contain the requisite toolchain and dependencies for building mGBA across several platforms.
